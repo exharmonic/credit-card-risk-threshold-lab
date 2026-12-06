@@ -1,10 +1,13 @@
+# Python
 .venv/
 __pycache__/
-*.pyc
 .pytest_cache/
-frontend/node_modules/
-frontend/dist/
+backend/data/
+
+# Node
+node_modules/
+dist/
+
+# Env
 .env
-*.pkl
-*.joblib
-backend/dataset.ipynb
+.env.local

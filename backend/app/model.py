@@ -52,8 +52,13 @@ def load_dataset(cache_path: Path = DATA_PATH) -> pd.DataFrame:
 
 
 def train_and_score_holdout(
-    df: pd.DataFrame | None = None, test_size: float = 0.2, random_state: int = 42
+    df: pd.DataFrame | None = None,
+    test_size: float = 0.2,
+    val_size: float = 0.2,
+    random_state: int = 42,
 ) -> dict:
+
+    # Split (of the full data): 60% train / 20% validation / 20% holdout.
     if df is None:
         df = load_dataset()
 
@@ -63,9 +68,17 @@ def train_and_score_holdout(
 
     assert "ID" not in X.columns and TARGET_COL not in X.columns
 
-    X_train, X_holdout, y_train, y_holdout = train_test_split(
+    X_dev, X_holdout, y_dev, y_holdout = train_test_split(
         X, y, test_size=test_size, stratify=y, random_state=random_state
     )
+    X_train, X_val, y_train, y_val = train_test_split(
+        X_dev,
+        y_dev,
+        test_size=val_size / (1.0 - test_size),
+        stratify=y_dev,
+        random_state=random_state,
+    )
+    y_val_arr = np.asarray(y_val, dtype=int)
     y_holdout_arr = np.asarray(y_holdout, dtype=int)
 
     pipeline = Pipeline(
@@ -74,10 +87,11 @@ def train_and_score_holdout(
             ("clf", LogisticRegression(max_iter=1000, random_state=random_state)),
         ]
     )
-
     pipeline.fit(X_train, y_train)
 
+    y_val_prob = np.asarray(pipeline.predict_proba(X_val)[:, 1], dtype=float)
     y_holdout_prob = np.asarray(pipeline.predict_proba(X_holdout)[:, 1], dtype=float)
+
     coefs = pipeline.named_steps["clf"].coef_[0]
     feature_importance = sorted(
         [
@@ -95,7 +109,9 @@ def train_and_score_holdout(
 
     return {
         "train_size": len(X_train),
+        "val_size": len(X_val),
         "holdout_size": len(X_holdout),
+        "val_default_rate": round(float(y_val_arr.mean()), 4),
         "holdout_default_rate": round(float(y_holdout_arr.mean()), 4),
         "roc_auc": round(float(roc_auc_score(y_holdout_arr, y_holdout_prob)), 4),
         "pr_auc": round(
@@ -104,6 +120,8 @@ def train_and_score_holdout(
         "features_used": list(X.columns),
         "excluded_columns": ["ID", "SEX", "EDUCATION", "MARRIAGE", "AGE", TARGET_COL],
         "feature_importance": feature_importance,
+        "y_val": y_val_arr,
+        "y_val_prob": y_val_prob,
         "y_holdout": y_holdout_arr,
         "y_holdout_prob": y_holdout_prob,
     }

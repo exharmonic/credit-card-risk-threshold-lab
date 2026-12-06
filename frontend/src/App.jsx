@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bar,
   BarChart,
@@ -15,75 +15,140 @@ import {
 } from "recharts";
 import "./App.css";
 
-const API_BASE = "http://localhost:8000";
+const API_BASE = import.meta.env.VITE_API_BASE ?? "http://localhost:8000";
+const CAP_MIN = 0.05;
+const CAP_MAX = 0.4;
+const DEBOUNCE_MS = 150;
 
-function pct(val) {
-  return `${(val * 100).toFixed(1)}%`;
+const pct = (val) => `${(val * 100).toFixed(1)}%`;
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const fmtThreshold = (val) => {
+  const s = Number(val).toFixed(4).replace(/0+$/, "");
+  const parts = s.split(".");
+  const dec = parts[1] ?? "";
+  return `${parts[0]}.${dec.padEnd(2, "0")}`;
+};
+
+function useDebounced(value, delay = DEBOUNCE_MS) {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const id = setTimeout(() => setDebounced(value), delay);
+    return () => clearTimeout(id);
+  }, [value, delay]);
+  return debounced;
+}
+
+async function getJson(path, options) {
+  const res = await fetch(`${API_BASE}${path}`, options);
+  if (!res.ok) {
+    let detail = "";
+    try {
+      const body = await res.json();
+      if (typeof body.detail === "string") detail = body.detail;
+    } catch {
+      // response had no JSON body
+    }
+    throw new Error(detail || `Request failed (${res.status})`);
+  }
+  return res.json();
 }
 
 export default function App() {
   const [overview, setOverview] = useState(null);
+  const [evalData, setEvalData] = useState(null);
+  const [compareData, setCompareData] = useState(null);
+  const [errors, setErrors] = useState({});
+
   const [threshold, setThreshold] = useState(0.5);
   const [capacityRate, setCapacityRate] = useState(0.15);
-  const [evalData, setEvalData] = useState(null);
   const [cmpA, setCmpA] = useState(0.37);
   const [cmpB, setCmpB] = useState(0.5);
-  const [compareData, setCompareData] = useState(null);
-  const [error, setError] = useState("");
+
+  // Only seed Threshold A from the backend once; later capacity changes must
+  // not overwrite what the analyst typed.
+  const cmpSeeded = useRef(false);
+
+  // Sliders update instantly; requests fire after the user pauses.
+  const dThreshold = useDebounced(threshold);
+  const dCapacity = useDebounced(capacityRate);
+  const dCmpA = useDebounced(cmpA);
+  const dCmpB = useDebounced(cmpB);
+
+  const setError = useCallback((key, message) => {
+    setErrors((prev) => (prev[key] === message ? prev : { ...prev, [key]: message }));
+  }, []);
 
   useEffect(() => {
-    fetch(`${API_BASE}/api/overview?capacity_rate=${capacityRate}`)
-      .then((r) => {
-        if (!r.ok) throw new Error("Failed to load model overview");
-        return r.json();
-      })
+    const ctrl = new AbortController();
+    getJson(`/api/overview?capacity_rate=${dCapacity}`, { signal: ctrl.signal })
       .then((data) => {
         setOverview(data);
-        setCmpA(data.recommended.threshold);
-        setError("");
+        if (!cmpSeeded.current) {
+          setCmpA(data.recommended.threshold);
+          cmpSeeded.current = true;
+        }
+        setError("overview", "");
       })
-      .catch((err) => setError(err.message));
-  }, [capacityRate]);
+      .catch((err) => {
+        if (err.name !== "AbortError") setError("overview", err.message);
+      });
+    return () => ctrl.abort();
+  }, [dCapacity, setError]);
 
   useEffect(() => {
-    fetch(`${API_BASE}/api/evaluate?threshold=${threshold}&capacity_rate=${capacityRate}`)
-      .then((r) => {
-        if (!r.ok) throw new Error("Failed to evaluate threshold");
-        return r.json();
-      })
+    const ctrl = new AbortController();
+    getJson(`/api/evaluate?threshold=${dThreshold}&capacity_rate=${dCapacity}`, {
+      signal: ctrl.signal,
+    })
       .then((data) => {
         setEvalData(data);
-        setError("");
+        setError("evaluate", "");
       })
-      .catch((err) => setError(err.message));
-  }, [threshold, capacityRate]);
+      .catch((err) => {
+        if (err.name !== "AbortError") setError("evaluate", err.message);
+      });
+    return () => ctrl.abort();
+  }, [dThreshold, dCapacity, setError]);
 
   useEffect(() => {
-    fetch(`${API_BASE}/api/compare`, {
+    const ctrl = new AbortController();
+    getJson("/api/compare", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ thresholds: [cmpA, cmpB], capacity_rate: capacityRate }),
+      body: JSON.stringify({ thresholds: [dCmpA, dCmpB], capacity_rate: dCapacity }),
+      signal: ctrl.signal,
     })
-      .then((r) => {
-        if (!r.ok) throw new Error("Failed to compare thresholds");
-        return r.json();
+      .then((data) => {
+        setCompareData(data);
+        setError("compare", "");
       })
-      .then((data) => setCompareData(data))
-      .catch((err) => setError(err.message));
-  }, [cmpA, cmpB, capacityRate]);
+      .catch((err) => {
+        if (err.name !== "AbortError") setError("compare", err.message);
+      });
+    return () => ctrl.abort();
+  }, [dCmpA, dCmpB, dCapacity, setError]);
 
-  if (error) {
-    return (
-      <div className="app-shell">
-        <div className="error-banner">
-          Backend error: {error}. Verify FastAPI is running on <code>{API_BASE}</code>.
+  const errorMessages = Object.values(errors).filter(Boolean);
+  const errorBanner =
+    errorMessages.length > 0 ? (
+      <div className="error-banner" role="alert">
+        {errorMessages.map((m, i) => (
+          <div key={i}>{m}</div>
+        ))}
+        <div>
+          Check that FastAPI is running on <code>{API_BASE}</code>. Showing the last
+          successful results where available.
         </div>
       </div>
-    );
-  }
+    ) : null;
 
   if (!overview || !evalData) {
-    return <div className="app-shell">Loading holdout scores...</div>;
+    return (
+      <div className="app-shell">
+        {errorBanner}
+        {!errorBanner && <div>Loading holdout scores...</div>}
+      </div>
+    );
   }
 
   const cur = evalData.current;
@@ -98,12 +163,15 @@ export default function App() {
 
   return (
     <div className="app-shell">
+      {errorBanner}
+
       <header className="header">
         <div>
           <div className="eyebrow">Model Validation Workbench</div>
           <h1>Credit Card Risk Threshold Lab</h1>
           <p className="subtitle">
-            Backtesting manual review queue cutoffs on a fixed 20% stratified holdout set
+            Cutoffs are chosen on a validation split and reported on an untouched 20%
+            stratified holdout
           </p>
         </div>
         <div className="meta-strip">
@@ -128,7 +196,7 @@ export default function App() {
 
       <section className="panel controls-grid">
         <div className="control-block">
-          <label>
+          <label htmlFor="threshold-slider">
             <span>Decision Threshold (τ)</span>
             <span className={`status-tag ${cur.within_capacity ? "tag-ok" : "tag-over"}`}>
               {cur.within_capacity ? "WITHIN CAPACITY" : "EXCEEDS CAPACITY"} ·{" "}
@@ -137,6 +205,7 @@ export default function App() {
           </label>
           <div className="slider-row">
             <input
+              id="threshold-slider"
               type="range"
               min="0.05"
               max="0.95"
@@ -146,20 +215,18 @@ export default function App() {
             />
             <input
               className="num-input"
+              aria-label="Decision threshold value"
               type="number"
               min="0"
               max="1"
-              step="0.01"
+              step="any"
               value={threshold}
-              onChange={(e) => {
-                const v = Math.min(1, Math.max(0, Number(e.target.value) || 0));
-                setThreshold(v);
-              }}
+              onChange={(e) => setThreshold(clamp(Number(e.target.value) || 0, 0, 1))}
             />
           </div>
           <div className="preset-row">
             <button className="btn btn-primary" onClick={() => setThreshold(rec.threshold)}>
-              Set Capacity-Optimal ({rec.threshold})
+              Use Validation Cutoff ({fmtThreshold(rec.threshold)})
             </button>
             <button className="btn" onClick={() => setThreshold(0.5)}>
               Set Standard (0.50)
@@ -171,7 +238,7 @@ export default function App() {
         </div>
 
         <div className="control-block">
-          <label>
+          <label htmlFor="capacity-slider">
             <span>Manual Review Capacity (% of Holdout)</span>
             <span className="mono" style={{ fontSize: "0.82rem", color: "#4b5563" }}>
               Limit: {cur.max_review_capacity.toLocaleString()} accounts
@@ -179,31 +246,38 @@ export default function App() {
           </label>
           <div className="slider-row">
             <input
+              id="capacity-slider"
               type="range"
-              min="0.05"
-              max="0.40"
+              min={CAP_MIN}
+              max={CAP_MAX}
               step="0.01"
               value={capacityRate}
               onChange={(e) => setCapacityRate(Number(e.target.value))}
             />
             <input
               className="num-input"
+              aria-label="Review capacity percent"
               type="number"
-              min="1"
-              max="100"
+              min={CAP_MIN * 100}
+              max={CAP_MAX * 100}
               step="1"
               value={Math.round(capacityRate * 100)}
-              onChange={(e) => {
-                const v = Math.min(100, Math.max(1, Number(e.target.value) || 15));
-                setCapacityRate(v / 100);
-              }}
+              onChange={(e) =>
+                setCapacityRate(
+                  clamp((Number(e.target.value) || 15) / 100, CAP_MIN, CAP_MAX)
+                )
+              }
             />
           </div>
-          <div className="preset-row">
-            Best feasible cutoff at {pct(capacityRate)} cap:{" "}
-            <strong className="mono">τ = {rec.threshold}</strong> ({rec.correct_flags} /{" "}
-            {rec.observed_defaults} defaults caught)
-          </div>
+          <p className="chart-caption">
+            Cutoff chosen on validation for a {pct(capacityRate)} cap:{" "}
+            <strong className="mono">τ = {fmtThreshold(rec.threshold)}</strong>. On holdout it
+            reviews {rec.review_count.toLocaleString()} accounts ({pct(rec.review_rate)}) and
+            catches {rec.correct_flags} / {rec.observed_defaults} defaults
+            {rec.within_capacity
+              ? "."
+              : " (slightly over the cap: holdout volume drifts from validation)."}
+          </p>
         </div>
       </section>
 
@@ -230,7 +304,8 @@ export default function App() {
             {cur.false_flags.toLocaleString()}
           </div>
           <div className="kpi-sub">
-            Precision: {pct(cur.precision)} · FPR: {pct(cur.false_positive_rate)}
+            Precision: {pct(cur.precision)} · Lift: {cur.lift.toFixed(2)}x · FPR:{" "}
+            {pct(cur.false_positive_rate)}
           </div>
         </div>
 
@@ -251,25 +326,27 @@ export default function App() {
             Side-by-Side Threshold Comparison ({pct(capacityRate)} Review Capacity)
           </div>
           <div className="compare-inputs">
-            <span>Threshold A:</span>
+            <label htmlFor="cmp-a">Threshold A:</label>
             <input
+              id="cmp-a"
               className="num-input"
               type="number"
               min="0"
               max="1"
-              step="0.01"
+              step="any"
               value={cmpA}
-              onChange={(e) => setCmpA(Math.min(1, Math.max(0, Number(e.target.value) || 0)))}
+              onChange={(e) => setCmpA(clamp(Number(e.target.value) || 0, 0, 1))}
             />
-            <span>Threshold B:</span>
+            <label htmlFor="cmp-b">Threshold B:</label>
             <input
+              id="cmp-b"
               className="num-input"
               type="number"
               min="0"
               max="1"
-              step="0.01"
+              step="any"
               value={cmpB}
-              onChange={(e) => setCmpB(Math.min(1, Math.max(0, Number(e.target.value) || 0)))}
+              onChange={(e) => setCmpB(clamp(Number(e.target.value) || 0, 0, 1))}
             />
             <button
               className="btn"
@@ -278,7 +355,7 @@ export default function App() {
                 setCmpB(0.5);
               }}
             >
-              Reset (Optimal vs 0.50)
+              Reset (Val Cutoff vs 0.50)
             </button>
           </div>
         </div>
@@ -303,7 +380,7 @@ export default function App() {
                   {[rowA, rowB].map((row, idx) => (
                     <tr key={idx}>
                       <td className="mono">
-                        <strong>{row.threshold.toFixed(2)}</strong>
+                        <strong>{fmtThreshold(row.threshold)}</strong>
                       </td>
                       <td className="mono">
                         {row.review_count.toLocaleString()} ({pct(row.review_rate)})
@@ -331,19 +408,11 @@ export default function App() {
             </div>
 
             <div className="note-box">
-              <strong>Validation Note:</strong> Under a {pct(capacityRate)} review cap (max{" "}
-              {rec.max_review_capacity.toLocaleString()} accounts),{" "}
-              <strong className="mono">τ = {rowA.threshold.toFixed(2)}</strong>{" "}
-              {rowA.within_capacity ? "stays within capacity" : "exceeds capacity"} and catches{" "}
-              <strong className="mono">{rowA.correct_flags}</strong> defaults vs{" "}
-              <strong className="mono">{rowB.correct_flags}</strong> at{" "}
-              <strong className="mono">τ = {rowB.threshold.toFixed(2)}</strong> (
-              {rowA.correct_flags - rowB.correct_flags >= 0 ? "+" : ""}
-              {rowA.correct_flags - rowB.correct_flags} caught defaults,{" "}
-              {rowA.false_flags - rowB.false_flags >= 0 ? "+" : ""}
-              {rowA.false_flags - rowB.false_flags} false flags). The capacity-optimal operating
-              point is <strong className="mono">τ = {rec.threshold.toFixed(2)}</strong> (
-              {pct(rec.recall)} recall).
+              <strong>Validation Note:</strong> {compareData.justification.text} The
+              capacity-optimal cutoff, chosen on the validation split, is{" "}
+              <strong className="mono">τ = {fmtThreshold(rec.threshold)}</strong>; on the holdout
+              it catches {rec.correct_flags.toLocaleString()} of{" "}
+              {rec.observed_defaults.toLocaleString()} defaults ({pct(rec.recall)} recall).
             </div>
           </>
         )}
@@ -357,7 +426,14 @@ export default function App() {
           <ResponsiveContainer width="100%" height={290}>
             <LineChart data={overview.curve} margin={{ top: 10, right: 16, left: 0, bottom: 5 }}>
               <CartesianGrid stroke="#e5e7eb" strokeDasharray="3 3" />
-              <XAxis dataKey="threshold" stroke="#6b7280" fontSize={12} />
+              <XAxis
+                type="number"
+                dataKey="threshold"
+                domain={[0, 1]}
+                tickCount={11}
+                stroke="#6b7280"
+                fontSize={12}
+              />
               <YAxis stroke="#6b7280" fontSize={12} />
               <Tooltip
                 contentStyle={{
@@ -376,6 +452,16 @@ export default function App() {
                   fill: "#be123c",
                   fontSize: 11,
                   position: "insideTopRight",
+                }}
+              />
+              <ReferenceLine
+                x={threshold}
+                stroke="#111827"
+                label={{
+                  value: `τ = ${fmtThreshold(threshold)}`,
+                  fill: "#111827",
+                  fontSize: 11,
+                  position: "insideTopLeft",
                 }}
               />
               <Line
@@ -405,8 +491,9 @@ export default function App() {
             </LineChart>
           </ResponsiveContainer>
           <p className="chart-caption">
-            Dashed line marks the maximum review capacity ({cur.max_review_capacity.toLocaleString()}{" "}
-            accounts). Any threshold where Review Volume rises above it overflows the queue.
+            Red dashed line: maximum review capacity ({cur.max_review_capacity.toLocaleString()}{" "}
+            accounts). Black line: the current threshold. Any τ where Review Volume sits above
+            the red line overflows the queue.
           </p>
         </div>
 
@@ -433,23 +520,26 @@ export default function App() {
               <ReferenceLine x={0} stroke="#9ca3af" />
               <Bar dataKey="signed" name="Standardized Weight">
                 {topFeatures.map((entry, index) => (
-                  <Cell
-                    key={`cell-${index}`}
-                    fill={entry.signed >= 0 ? "#be123c" : "#15803d"}
-                  />
+                  <Cell key={`cell-${index}`} fill={entry.signed >= 0 ? "#be123c" : "#15803d"} />
                 ))}
               </Bar>
             </BarChart>
           </ResponsiveContainer>
           <p className="chart-caption">
-            Positive weights (red) increase predicted default odds; negative weights (green) reduce
-            default odds per standard deviation increase.
+            Red: raises predicted default odds per one standard deviation; green: lowers them.
+            Caution: the six BILL_AMT features are strongly correlated, so their individual signs
+            and sizes are unstable. Read them as a group. PAY_* values are ordinal delay codes
+            treated as numeric.
           </p>
         </div>
       </section>
 
       <footer className="footer-note">
-        <span>Model: {overview.model_name}</span>
+        <span>
+          Model: {overview.model_name} · Split: {overview.train_size.toLocaleString()} train /{" "}
+          {overview.val_size.toLocaleString()} validation / {overview.holdout_size.toLocaleString()}{" "}
+          holdout
+        </span>
         <span>Excluded from inputs: {overview.excluded_columns.join(", ")}</span>
       </footer>
     </div>
