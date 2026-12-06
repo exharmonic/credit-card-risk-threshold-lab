@@ -61,6 +61,9 @@ export default function App() {
 
   const [threshold, setThreshold] = useState(0.5);
   const [capacityRate, setCapacityRate] = useState(0.15);
+  // Text draft for the capacity number box so multi-digit values can be typed;
+  // it is committed (clamped) on blur or Enter.
+  const [capacityText, setCapacityText] = useState("15");
   const [cmpA, setCmpA] = useState(0.37);
   const [cmpB, setCmpB] = useState(0.5);
 
@@ -77,6 +80,12 @@ export default function App() {
   const setError = useCallback((key, message) => {
     setErrors((prev) => (prev[key] === message ? prev : { ...prev, [key]: message }));
   }, []);
+
+  const commitCapacity = () => {
+    const v = clamp((Number(capacityText) || 15) / 100, CAP_MIN, CAP_MAX);
+    setCapacityRate(v);
+    setCapacityText(String(Math.round(v * 100)));
+  };
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -128,12 +137,12 @@ export default function App() {
     return () => ctrl.abort();
   }, [dCmpA, dCmpB, dCapacity, setError]);
 
-  const errorMessages = Object.values(errors).filter(Boolean);
+  const errorMessages = [...new Set(Object.values(errors).filter(Boolean))];
   const errorBanner =
     errorMessages.length > 0 ? (
       <div className="error-banner" role="alert">
-        {errorMessages.map((m, i) => (
-          <div key={i}>{m}</div>
+        {errorMessages.map((m) => (
+          <div key={m}>{m}</div>
         ))}
         <div>
           Check that FastAPI is running on <code>{API_BASE}</code>. Showing the last
@@ -219,7 +228,7 @@ export default function App() {
               type="number"
               min="0"
               max="1"
-              step="any"
+              step="0.01"
               value={threshold}
               onChange={(e) => setThreshold(clamp(Number(e.target.value) || 0, 0, 1))}
             />
@@ -252,7 +261,11 @@ export default function App() {
               max={CAP_MAX}
               step="0.01"
               value={capacityRate}
-              onChange={(e) => setCapacityRate(Number(e.target.value))}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setCapacityRate(v);
+                setCapacityText(String(Math.round(v * 100)));
+              }}
             />
             <input
               className="num-input"
@@ -261,12 +274,10 @@ export default function App() {
               min={CAP_MIN * 100}
               max={CAP_MAX * 100}
               step="1"
-              value={Math.round(capacityRate * 100)}
-              onChange={(e) =>
-                setCapacityRate(
-                  clamp((Number(e.target.value) || 15) / 100, CAP_MIN, CAP_MAX)
-                )
-              }
+              value={capacityText}
+              onChange={(e) => setCapacityText(e.target.value)}
+              onBlur={commitCapacity}
+              onKeyDown={(e) => e.key === "Enter" && commitCapacity()}
             />
           </div>
           <p className="chart-caption">
@@ -323,7 +334,7 @@ export default function App() {
       <section className="panel">
         <div className="section-head">
           <div className="section-title">
-            Side-by-Side Threshold Comparison ({pct(capacityRate)} Review Capacity)
+            Side-by-Side Threshold Comparison ({pct(dCapacity)} Review Capacity)
           </div>
           <div className="compare-inputs">
             <label htmlFor="cmp-a">Threshold A:</label>
@@ -333,7 +344,7 @@ export default function App() {
               type="number"
               min="0"
               max="1"
-              step="any"
+              step="0.01"
               value={cmpA}
               onChange={(e) => setCmpA(clamp(Number(e.target.value) || 0, 0, 1))}
             />
@@ -344,7 +355,7 @@ export default function App() {
               type="number"
               min="0"
               max="1"
-              step="any"
+              step="0.01"
               value={cmpB}
               onChange={(e) => setCmpB(clamp(Number(e.target.value) || 0, 0, 1))}
             />

@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 import app.main as main_module
 from app.metrics import (
+    _fmt_threshold,
     build_justification,
     evaluate_threshold,
     find_optimal_threshold_for_capacity,
@@ -81,6 +82,21 @@ def test_justification_prefers_feasible_threshold_with_more_catches():
     assert "over the cap" in out["text"]
 
 
+def test_justification_same_threshold():
+    y_true = np.array([1, 0, 1, 0])
+    y_prob = np.array([0.9, 0.6, 0.4, 0.1])
+    a = evaluate_threshold(y_true, y_prob, 0.5, capacity_rate=0.5)
+    b = evaluate_threshold(y_true, y_prob, 0.5, capacity_rate=0.5)
+    assert "same threshold" in build_justification(a, b)["text"]
+
+
+def test_fmt_threshold():
+    assert _fmt_threshold(0.5) == "0.50"
+    assert _fmt_threshold(0.2813) == "0.2813"
+    assert _fmt_threshold(1.0) == "1.00"
+    assert _fmt_threshold(0.0) == "0.00"
+
+
 def test_model_split_and_feature_exclusions(synthetic_df):
     state = train_and_score_holdout(synthetic_df)
     n = len(synthetic_df)
@@ -130,6 +146,12 @@ def test_api_endpoints(monkeypatch, synthetic_df):
             "/api/compare", json={"thresholds": [-0.2, 1.5], "capacity_rate": 0.15}
         )
         assert r_bad.status_code == 422
+
+        r_three = client.post(
+            "/api/compare",
+            json={"thresholds": [0.1, 0.2, 0.3], "capacity_rate": 0.15},
+        )
+        assert r_three.status_code == 422
 
         r_tiny = client.get("/api/evaluate?threshold=0.5&capacity_rate=0.0001")
         assert r_tiny.status_code == 400
