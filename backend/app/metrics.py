@@ -69,7 +69,7 @@ def find_optimal_threshold_for_capacity(
     feasible = [c for c in candidates if c["within_capacity"]]
     if not feasible:
         return candidates[-1]
-    return max(feasible, key=lambda c: (c["correct_flags"], -c["threshold"]))
+    return max(feasible, key=lambda c: (c["correct_flags"], c["threshold"]))
 
 
 def build_threshold_curve(
