@@ -2,6 +2,8 @@
 
 An interactive model-validation workbench for backtesting manual-review queue thresholds on a fixed set of historical credit card accounts, under a stated review capacity.
 
+![Dashboard screenshot](docs/image.png)
+
 ## Problem & Validation Design
 
 A credit risk classifier outputs default probabilities, not decisions. Choosing a decision threshold **τ** trades off observed defaults caught against manual review volume and accounts flagged without an observed default.
